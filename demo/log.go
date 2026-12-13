@@ -290,3 +290,83 @@ func EvaluateSubtreeInclusionProof(index, start, end uint64, entryHash *HashValu
 	}
 	return r, nil
 }
+
+// VerifySubtreeConsistencyProof verifies a subtree consistency proof per
+// Section 4.4.3, including verifying rootHash == HASH() when n == 0.
+func VerifySubtreeConsistencyProof(n, start, end uint64, proof []byte, nodeHash, rootHash *HashValue) error {
+	if !IsValidSubtree(start, end) || end > n {
+		return fmt.Errorf("invalid subtree [%d, %d) for tree of size %d", start, end, n)
+	}
+	if start == end {
+		empty := HashEmpty()
+		if len(proof) != 0 || *nodeHash != empty {
+			return fmt.Errorf("invalid empty subtree consistency proof")
+		}
+		if n == 0 && *rootHash != empty {
+			return fmt.Errorf("non-empty root hash for empty tree")
+		}
+		return nil
+	}
+
+	fn := start
+	sn := end - 1
+	tn := n - 1
+	if sn == tn {
+		for fn != sn {
+			fn >>= 1
+			sn >>= 1
+			tn >>= 1
+		}
+	} else {
+		for fn != sn && sn&1 == 1 {
+			fn >>= 1
+			sn >>= 1
+			tn >>= 1
+		}
+	}
+
+	var fr, sr HashValue
+	if fn == sn {
+		fr = *nodeHash
+		sr = *nodeHash
+	} else {
+		if len(proof) < HashSize {
+			return fmt.Errorf("proof too short")
+		}
+		fr = *(*HashValue)(proof)
+		sr = fr
+		proof = proof[HashSize:]
+	}
+
+	for len(proof) != 0 {
+		if len(proof) < HashSize {
+			return fmt.Errorf("truncated hash in proof")
+		}
+		c := (*HashValue)(proof)
+		proof = proof[HashSize:]
+		if tn == 0 {
+			return fmt.Errorf("proof too long")
+		}
+		if sn&1 == 1 || sn == tn {
+			if fn < sn {
+				fr = HashNode(c, &fr)
+			}
+			sr = HashNode(c, &sr)
+			for sn&1 == 0 {
+				fn >>= 1
+				sn >>= 1
+				tn >>= 1
+			}
+		} else {
+			sr = HashNode(&sr, c)
+		}
+		fn >>= 1
+		sn >>= 1
+		tn >>= 1
+	}
+
+	if tn != 0 || fr != *nodeHash || sr != *rootHash {
+		return fmt.Errorf("consistency proof verification failed")
+	}
+	return nil
+}

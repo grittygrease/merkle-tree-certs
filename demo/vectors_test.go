@@ -117,6 +117,10 @@ func TestSubtreeConsistencyProofVectors(t *testing.T) {
 	tree := subtreeVectorTree()
 	h := sha256.New()
 	for n := uint64(0); n <= subtreeVectorMax; n++ {
+		rootHash, err := SubtreeHash(tree, 0, n)
+		if err != nil {
+			t.Fatalf("SubtreeHash(0, %d): %v", n, err)
+		}
 		for end := uint64(0); end <= n; end++ {
 			for start := uint64(0); start <= end; start++ {
 				if !IsValidSubtree(start, end) {
@@ -127,6 +131,26 @@ func TestSubtreeConsistencyProofVectors(t *testing.T) {
 					t.Fatalf("SubtreeConsistencyProof(%d, %d, %d): %v", start, end, n, err)
 				}
 				writeProofLine(h, fmt.Sprintf("[%d, %d) %d", start, end, n), proof)
+
+				nodeHash, err := SubtreeHash(tree, start, end)
+				if err != nil {
+					t.Fatalf("SubtreeHash(%d, %d): %v", start, end, err)
+				}
+				if err := VerifySubtreeConsistencyProof(n, start, end, proof, &nodeHash, &rootHash); err != nil {
+					t.Errorf("VerifySubtreeConsistencyProof(%d, %d, %d): %v", n, start, end, err)
+				}
+				badNode := nodeHash
+				badNode[0] ^= 1
+				if err := VerifySubtreeConsistencyProof(n, start, end, proof, &badNode, &rootHash); err == nil {
+					t.Errorf("VerifySubtreeConsistencyProof(%d, %d, %d) accepted bit-flipped nodeHash", n, start, end)
+				}
+				if start != end || n == 0 {
+					badRoot := rootHash
+					badRoot[0] ^= 1
+					if err := VerifySubtreeConsistencyProof(n, start, end, proof, &nodeHash, &badRoot); err == nil {
+						t.Errorf("VerifySubtreeConsistencyProof(%d, %d, %d) accepted bit-flipped rootHash", n, start, end)
+					}
+				}
 			}
 		}
 	}

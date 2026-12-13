@@ -464,3 +464,22 @@ func TestLargeConsistencyProofs(t *testing.T) {
 	}
 	checkOrUpdateTestVectors(t, "large_consistency_proofs.json", vectorsJSON)
 }
+
+func TestVerifySubtreeConsistencyProofEmptyTreeRejectsWrongRoot(t *testing.T) {
+	empty := HashEmpty()
+	var bogusRoot HashValue
+	for i := range bogusRoot {
+		bogusRoot[i] = 0xde
+	}
+
+	if err := VerifySubtreeConsistencyProof(0, 0, 0, nil, &empty, &empty); err != nil {
+		t.Fatalf("valid empty tree rejected: %v", err)
+	}
+	if err := VerifySubtreeConsistencyProof(0, 0, 0, nil, &empty, &bogusRoot); err == nil {
+		t.Fatalf("empty tree (n=0) accepted forged root hash %x", bogusRoot)
+	}
+	// Non-empty tree n=1 containing empty subtree [0, 0) cannot validate rootHash from [0, 0).
+	if err := VerifySubtreeConsistencyProof(1, 0, 0, nil, &empty, &bogusRoot); err != nil {
+		t.Fatalf("empty subtree in non-empty tree rejected: %v", err)
+	}
+}
