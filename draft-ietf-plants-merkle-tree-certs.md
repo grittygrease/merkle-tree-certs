@@ -334,37 +334,22 @@ Directly-signed certificate:
 In Certificate Transparency, a CA first certifies information by signing it, then submits the resulting certificate (or precertificate) to logs for logging. Merkle Tree Certificates invert this process: the CA certifies information by logging it, then submits the log to cosigners to verify log operation. A certificate is assembled from the result and proves the information is in the CA's log.
 
 ~~~aasvg
-+-- Certification Authority ---+    +--  Authenticating Party ----+
-|                              |    |                             |
-|  2. Validate request     <---+----+--  1. Request certificate   |
-|       |                      |    |       issuance              |
-|       |                      |    |                             |
-|       V                      |    |                             |
-|                              |    |                             |
-|  3. Add to issuance log      |    |                             |
-|       +---[ CA cosign ]      |    |                             |
-|      / \                 ----+----+->  5. Download certificates |
-|     /   \                    |    |                             |
-|    /     \                   |    |          *  tbscert         |
-|   +-------+                  |    |      = = =  inclusion proof |
-|    * * * *  tbscert entries  |    |     [ CA ]  cosignatures    |
-|                              |    | [ mirror ]                  |
-+------------------------------+    +-----------------------------+
-           /   |   \
-          /    |    \    4. Submit log to cosigners
-         V     V     V      for cosignatures
-
-+-- Mirrors, other cosigners --+    +-- Monitors -----------------+
-|                              |    |                             |
-|       +---[ CA cosign ]      +-+  |                             |
-|      / \  [ mirror cosign ]  | |  |                             |
-|     /   \                    | |  |                             |
-|    /     \                 <-+-+--+--  6. Monitor CA operation  |
-|   +-------+                  | |  |                             |
-|    * * * *                   | |  +-----------------------------+
-+-+----------------------------+ |
-  |  ...quorum of cosigners...   |
-  +------------------------------+
++-- Certification Authority ---+  1. Request (ACME)   +-- Authenticating Party --+
+|                              |<---------------------+                          |
+|  2. Validate & append to log |                      |                          |
+|       +---[ CA cosign ]      |  5. Download (ACME)  |   *  TBSCertificate      |
+|      / \                     +--------------------->| ===  inclusion proof     |
+|     /   \                    |                      | [CA] [mirror] cosigs     |
+|   +-------+  tbscert entries |                      |                          |
++--------------+---------------+                      +--------------------------+
+               | 4. Submit log / fetch
+               |    cosignatures (HTTP)
+               v
++-- Cosigners (Witness/Mirror) -+   6. Poll entries    +-- Monitors -------------+
+|       +---[ CA cosign ]       |<---------------------+    & checkpoints (HTTP) |
+|      / \  [ cosigner sig ]    |  (CA-independent     |   * verify consistency  |
+|   +-------+  quorum of N      |   split-view check)  |   * alert on domain     |
++-------------------------------+                      +-------------------------+
 ~~~
 {: #fig-issuance-overview title="A diagram of the MTC issuance architecture, detailed below"}
 
@@ -398,30 +383,22 @@ A certificate with cosignatures is known as a *standalone certificate*. Analogou
 This same issuance process also produces a *landmark-relative certificate*. This is an optional, optimized certificate that does not need subtree cosignatures, including any from the CA. Landmark-relative certificates are available after a short period of time and usable with up-to-date relying parties.
 
 ~~~aasvg
-+-- Certification Authority -----+
-|                                |  +-- Update Channel --+
-|    /\                          |  |                    |
-|   /  \  1. Allocate landmarks -+--+----------------+   |
-|  +----+                  |     |  |                |   |
-+--------------------------+-----+  +----------------+---+
-                           |                         |
- 2. Make landmark-relative |           3. Distribute |
-    cert                   |              landmarks  |
-                           V                         |
-+-- Authenticating Party --------+                   |
-|                                |                   |
-| landmark-relative cert         |                   V
-|   tbscert                      |  +-- Up-to-date RP -----+
-|   inclusion proof to landmark -+->| landmark hashes      |
-|                                |  | trusted cosigners    |
-|                                |  +----------------------+
-| standalone cert                |
-|   tbscert                      |  +-- Unupdated RP ------+
-|   inclusion proof              |  | (stale or no hashes) |
-|   cosignatures     ------------+->| trusted cosigners    |
-|                                |  +----------------------+
-+--------------------------------+
-                     4. Select certificate by RP
++-- Certification Authority --+         +-- Update Channel / Service --------+
+|                             | 1. Pub  |  (Optionally delegated check of    |
+|    /\  Allocate landmarks   +-------->|   quorum checkpoints + consistency |
+|   /  \ & covering subtrees  |         |   proofs per Section 7.4)          |
++-------------+---------------+         +-----------------+------------------+
+              | 2. Build certs                            | 3. Push trusted
+              |    (ACME)                                 |    subtrees (OOB)
+              v                                           v
++-- Authenticating Party -----+   4. TLS (TAI)    +-- Up-to-date RP ---------+
+|  landmark-relative cert     |   landmark cert   |  cached subtree hashes   |
+|    TBSCert + inclusion proof+------------------>|  (0 signatures checked)  |
+|                             |                   +--------------------------+
+|  standalone cert            |   4. TLS (TAI)    +-- Stale / Unupdated RP --+
+|    TBSCert + inclusion proof|   standalone cert |  trusted cosigners       |
+|    + CA & quorum cosigs     +------------------>|  (checks cosignatures)   |
++-----------------------------+                   +--------------------------+
 ~~~
 {: #fig-landmark-cert-overview title="A diagram of landmark-relative certificate construction and usage, detailed below"}
 
@@ -2613,6 +2590,57 @@ Given range `[0xffffffffffffffff, 0xffffffffffffffff)`, the subtrees are:
 
 * `[0xffffffffffffffff, 0xffffffffffffffff)`
 * `[0xffffffffffffffff, 0xffffffffffffffff)`
+
+## End-to-End Certificate Wire Test Vector
+
+To validate cross-layer serialization across `TBSCertificateLogEntry`, `MTCLogEntry`, `CosignedSubtree`, `MTCProof`, and X.509 certificate verification, this section provides a deterministic SHA-256 / Ed25519 example for CA ID `32473.1`, witness cosigner ID `32473.2`, log number `1`, and a 2-entry tree (`[0]` = `null_entry`, `[1]` = `tbs_cert_entry` for `vector.example`, `notBefore = 2026-12-01T00:00:00Z`, `notAfter = 2026-12-08T00:00:00Z`, Ed25519 keys seeded from `SHA-256("mtc-e2e-vector-ca")`, `SHA-256("mtc-e2e-vector-witness-1")`, and `SHA-256("mtc-e2e-vector-leaf-0")`):
+
+* `MTCLogEntry` (index 1, 141 bytes, hex):
+
+~~~
+00000001a00302010230143112301006082b060105050719030d0481fd5901301e170d
+3236313230313030303030305a170d3236313230383030303030305a3000300506032b
+65700420c1740166d99db0a612e649c51509bf666c9e735dfb0c9b61f13db53e0d7982
+3da320301e301c0603551d110101ff04123010820e766563746f722e6578616d706c65
+~~~
+
+* `entry_hash = SHA-256(0x00 || MTCLogEntry)`:
+
+~~~
+99d85f3a0c2b0462e6d869c6ceae7ddac527c1cc131f47af7ee1603905ab1499
+~~~
+
+* `subtree_hash` for `[0, 2)`:
+
+~~~
+0a46b9a7a4434b3fddb1c5740579fbd70e71c2d9e9ffd4871bc0c8bd34dfde4e
+~~~
+
+* `CosignedSubtree` signed by CA `32473.1` (`timestamp = 0`, `[0, 2)`):
+
+~~~
+737562747265652f76310a00176f69642f312e332e362e312e342e312e33323437332e
+3100000000000000001b6f69642f312e332e362e312e342e312e33323437332e312e30
+2e31000000000000000000000000000000020a46b9a7a4434b3fddb1c5740579fbd70e
+71c2d9e9ffd4871bc0c8bd34dfde4e
+~~~
+
+* `MTCProof` (`signatureValue` octets for standalone cert at index 1 in `[0, 2)`, 193 bytes):
+
+~~~
+000000000000000000000000000200208855508aade16ec573d21e6a485dfd0a762408
+5c1a14b5ecdd6485de0c6839a400008e0481fd5901004042edd6991162242b172fe3d8
+143b96c9cdf3126a6022491378efe0a50fd652e4d59bfc38ba8b9a81166126a9c5ad23
+ad0315de0b40fc82b7e3e2b4b743fd55090481fd590200401e85778ef2110b39f5ea55
+e5531d5f742935afe3784183634d95883eb6b792d5ee945846040fcb8c48782e643050
+0be3ada37582ec5bc33b3de5ab0311258209
+~~~
+
+* `SHA-256(DER(Certificate))`:
+
+~~~
+1c55f5d02bd25a966b4ffd6d3732e139afe387c1d6fd6bb838a417a9dd60a5e0
+~~~
 
 
 # Acknowledgements
