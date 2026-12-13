@@ -1114,9 +1114,9 @@ struct {
 } CosignedSubtree;
 ~~~
 
-This signature format is designed to be compatible with the ML-DSA-44 signature construction in {{TLOG-COSIGNATURE}}, but it supports signature algorithms other than ML-DSA-44 and tree hashes other than SHA-256.
+This signature format is designed to be compatible with the ML-DSA-44 signature construction in {{TLOG-COSIGNATURE}} and supports signature algorithms other than ML-DSA-44. Because CosignedSubtree does not carry a hash algorithm identifier, the `subtree/v1\n\0` label is bound exclusively to SHA-256 (`HASH_SIZE = 32`). Future documents defining Merkle Tree constructions with another tree hash function MUST specify a distinct `label` prefix, and operators migrating a CA or cosigner to another tree hash function MUST allocate a new CA ID and distinct cosigner key and cosigner ID.
 
-`label` is a fixed prefix for domain separation. Its value MUST be the string `subtree/v1`, followed by a newline (U+000A), followed by a zero byte (U+0000).
+`label` is a fixed prefix for domain separation. For SHA-256 issuance logs defined in this document, its value MUST be the string `subtree/v1`, followed by a newline (U+000A), followed by a zero byte (U+0000).
 
 `cosigner_name` and `log_origin` are computed from the cosigner ID and the issuance log's ID ({{ca-ids}}), respectively. They contain the concatenation of:
 
@@ -1200,7 +1200,7 @@ Other fields and extensions in {{!RFC5280}} apply unmodified. In particular:
 
 The Merkle Tree CA extension defines the remaining parameters specific to this protocol. It indicates that the subject of the certificate is a CA that issues Merkle Tree Certificates. If present, it MUST be marked as critical. The extension type identifies the Merkle Tree construction, and the contents define additional parameters of the CA cosigner.
 
-This document defines one extension type, id-pe-mtcCertificationAuthority-SHA256, which indicates hashing with SHA-256 {{!SHS}}. Other documents MAY define corresponding extensions for other hash functions or new versions of the tree construction.
+This document defines one extension type, id-pe-mtcCertificationAuthority-SHA256, which indicates hashing with SHA-256 {{!SHS}} and the `subtree/v1\n\0` signature format in {{signature-format}}. Other documents MAY define corresponding extensions for other hash functions or new versions of the tree construction, and MUST assign a distinct CosignedSubtree `label` prefix for any tree hash other than SHA-256. Changing a CA's tree hash function MUST use a new CA ID.
 
 ~~~asn.1
 id-pe-mtcCertificationAuthority-SHA256 OBJECT IDENTIFIER ::= {
