@@ -94,11 +94,14 @@ func parseMTCProof(version DraftVersion, cert *x509.Certificate) (*parsedProof, 
 		!s.Empty() {
 		return nil, fmt.Errorf("malformed MTCProof")
 	}
+	if len(ret.inclusionProof)%HashSize != 0 {
+		return nil, fmt.Errorf("inclusion proof length %d is not a multiple of %d", len(ret.inclusionProof), HashSize)
+	}
 
 	var prevID TrustAnchorID
 	for !sigs.Empty() {
 		var cosignerID, sigVal cryptobyte.String
-		if !sigs.ReadUint8LengthPrefixed(&cosignerID) || len(cosignerID) == 0 ||
+		if !sigs.ReadUint8LengthPrefixed(&cosignerID) || !IsValidTrustAnchorID(cosignerID) ||
 			!sigs.ReadUint16LengthPrefixed(&sigVal) {
 			return nil, fmt.Errorf("malformed signature in MTCProof")
 		}
@@ -127,13 +130,13 @@ func hashU16LengthPrefixed(dst hash.Hash, in []byte) {
 	dst.Write(in)
 }
 
-func hashASN1Element(dst hash.Hash, src *cryptobyte.String, tag cbasn1.Tag) bool {
+func hashASN1Element(dst hash.Hash, src *cryptobyte.String, tag cbasn1.Tag) (int, bool) {
 	var elem cryptobyte.String
 	if !src.ReadASN1Element(&elem, tag) {
-		return false
+		return 0, false
 	}
 	dst.Write(elem)
-	return true
+	return len(elem), true
 }
 
 func certSignatureBytes(cert *x509.Certificate) ([]byte, error) {
@@ -182,6 +185,7 @@ func VerifyMTCProof(cert *x509.Certificate, policy *Policy) (*VerifyResult, erro
 	entryHash.Write([]byte{0x00}) // MTC leaf domain separator
 	hashU16LengthPrefixed(entryHash, proof.entryExtsRaw)
 	hashU16(entryHash, entryTypeTBSCert)
+	entryLen := 2 + len(proof.entryExtsRaw) + 2
 
 	// A real implementation would probably save this as static data.
 	mtcProofSigAlg := cryptobyte.NewBuilder(nil)
@@ -192,20 +196,30 @@ func VerifyMTCProof(cert *x509.Certificate, policy *Policy) (*VerifyResult, erro
 	if !tbsElem.ReadASN1(&tbs, cbasn1.SEQUENCE) || !tbsElem.Empty() {
 		return nil, fmt.Errorf("malformed TBSCertificate")
 	}
-	if tbs.PeekASN1Tag(cbasn1.Tag(0).Constructed().ContextSpecific()) &&
-		!hashASN1Element(entryHash, &tbs, cbasn1.Tag(0).Constructed().ContextSpecific()) {
-		return nil, fmt.Errorf("malformed TBSCertificate")
+	if tbs.PeekASN1Tag(cbasn1.Tag(0).Constructed().ContextSpecific()) {
+		n, ok := hashASN1Element(entryHash, &tbs, cbasn1.Tag(0).Constructed().ContextSpecific())
+		if !ok {
+			return nil, fmt.Errorf("malformed TBSCertificate")
+		}
+		entryLen += n
 	}
 	var serial uint64
 	var tbsSigAlg, spki cryptobyte.String
+	var issuerLen, validityLen, subjectLen, spkiAlgLen int
+	var okIssuer, okValidity, okSubject, okSPKIAlg bool
 	if !tbs.ReadASN1Integer(&serial) ||
 		!tbs.ReadASN1Element(&tbsSigAlg, cbasn1.SEQUENCE) ||
-		!bytes.Equal(tbsSigAlg, mtcProofSigAlg.BytesOrPanic()) ||
-		!hashASN1Element(entryHash, &tbs, cbasn1.SEQUENCE) || // issuer
-		!hashASN1Element(entryHash, &tbs, cbasn1.SEQUENCE) || // validity
-		!hashASN1Element(entryHash, &tbs, cbasn1.SEQUENCE) || // subject
-		!tbs.ReadASN1(&spki, cbasn1.SEQUENCE) ||
-		!hashASN1Element(entryHash, &spki, cbasn1.SEQUENCE) { // SPKI algorithm
+		!bytes.Equal(tbsSigAlg, mtcProofSigAlg.BytesOrPanic()) {
+		return nil, fmt.Errorf("malformed TBSCertificate")
+	}
+	issuerLen, okIssuer = hashASN1Element(entryHash, &tbs, cbasn1.SEQUENCE)     // issuer
+	validityLen, okValidity = hashASN1Element(entryHash, &tbs, cbasn1.SEQUENCE) // validity
+	subjectLen, okSubject = hashASN1Element(entryHash, &tbs, cbasn1.SEQUENCE)   // subject
+	if !okIssuer || !okValidity || !okSubject || !tbs.ReadASN1(&spki, cbasn1.SEQUENCE) {
+		return nil, fmt.Errorf("malformed TBSCertificate")
+	}
+	spkiAlgLen, okSPKIAlg = hashASN1Element(entryHash, &spki, cbasn1.SEQUENCE) // SPKI algorithm
+	if !okSPKIAlg {
 		return nil, fmt.Errorf("malformed TBSCertificate")
 	}
 
@@ -215,6 +229,10 @@ func VerifyMTCProof(cert *x509.Certificate, policy *Policy) (*VerifyResult, erro
 	spkiHash.Write(cert.RawSubjectPublicKeyInfo)
 	entryHash.Write(spkiHash.Sum(nil))
 	entryHash.Write(tbs)
+	entryLen += issuerLen + validityLen + subjectLen + spkiAlgLen + 2 + HashSize + len(tbs)
+	if entryLen > 65535 {
+		return nil, fmt.Errorf("reconstructed MTCLogEntry size %d exceeds 65535 bytes", entryLen)
+	}
 
 	for _, r := range ca.RevokedRanges {
 		if serial >= r.MinSerial && serial <= r.MaxSerial {

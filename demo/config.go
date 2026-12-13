@@ -306,6 +306,23 @@ func appendBase128(dst []byte, v uint32) []byte {
 
 type TrustAnchorID []byte
 
+// IsValidTrustAnchorID checks that b is a canonical 1-to-32-byte DER
+// RELATIVE-OID contents-octets encoding per draft-ietf-tls-trust-anchor-ids.
+func IsValidTrustAnchorID(b []byte) bool {
+	if len(b) == 0 || len(b) > 32 {
+		return false
+	}
+	rest := b
+	for len(rest) != 0 {
+		var ok bool
+		_, rest, ok = parseBase128(rest)
+		if !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func TrustAnchorIDFromString(s string) (t TrustAnchorID, ok bool) {
 	for _, part := range strings.Split(s, ".") {
 		v, err := strconv.ParseUint(part, 10, 32)

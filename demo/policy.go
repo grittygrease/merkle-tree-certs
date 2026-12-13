@@ -50,6 +50,14 @@ func (ca *TrustedCA) FindTrustedSubtree(log uint16, start, end uint64) (HashValu
 	return HashValue{}, false
 }
 
+// FlushTrustedSubtrees clears all cached trusted subtrees across configured CAs,
+// as required by Section 7.4 when cosigner or CA trust policies change.
+func (p *Policy) FlushTrustedSubtrees() {
+	for _, ca := range p.CAs {
+		ca.TrustedSubtrees = nil
+	}
+}
+
 type RevokedRange struct {
 	MinSerial, MaxSerial uint64
 }
