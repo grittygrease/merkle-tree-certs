@@ -1159,7 +1159,13 @@ Subtree signatures can be used to sign timestamped log checkpoints by using a no
 
 ### Signature Algorithms
 
-The cosigner's public key specifies both the key material and the signature algorithm to use with the key material. In order to change key or signature parameters, a cosigner operator MUST deploy a new cosigner, with a new cosigner ID. Signature algorithms MUST fully specify the algorithm parameters, such as hash functions used. Signatures are computed over the CosignedSubtree described in {{signature-format}}.
+The cosigner's public key specifies both the key material and the signature algorithm to use with the key material. In order to change key or signature parameters, a cosigner operator MUST deploy a new cosigner, with a new cosigner ID. Signature algorithm profiles MUST fully specify all algorithm parameters, including hash functions, any context string parameter, and the exact wire byte encoding of `Cosignature.signature`. Signatures are computed over the CosignedSubtree described in {{signature-format}}, whose fixed `label` prefix already provides domain separation.
+
+For interoperability, the following cosignature profiles apply when using these algorithms with CosignedSubtree:
+
+* ML-DSA-44, ML-DSA-65, and ML-DSA-87: Pure ML-DSA with an empty context string (`ctx = ""`), encoded as the raw signature byte string without additional ASN.1 wrapping.
+* ECDSA (such as ECDSA with P-256 and SHA-256 or P-384 and SHA-384): Encoded as the DER `ECDSA-Sig-Value` ASN.1 SEQUENCE of two INTEGERs (not fixed-width IEEE P1363 `r || s`).
+* Ed25519: Pure Ed25519 (not prehashed Ed25519ph or Ed25519ctx), encoded as the 64-byte raw signature.
 
 Log clients that accept cosignatures from some cosigner are assumed to be configured with all parameters necessary to verify that cosigner's signatures, including the signature algorithm and version of the signature format.
 

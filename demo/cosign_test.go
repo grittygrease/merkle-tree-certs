@@ -2,7 +2,13 @@ package main
 
 import (
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
 	"encoding/binary"
 	"testing"
 )
@@ -77,5 +83,96 @@ func TestCheckpointCosignature(t *testing.T) {
 	// Only a checkpoint, starting at zero, has a timestamp.
 	if _, err := cosignedMessage(VersionPlants07, cosignerID, logID, timestamp, 2, 4, &hash); err == nil {
 		t.Error("timestamped message for a subtree not starting at zero")
+	}
+}
+
+// TestCosignatureWireEncodingAndMLDSAContext confirms that Section 5.3.3 must
+// normatively specify wire encodings and FIPS 204 context strings:
+// 1. ML-DSA-44 with empty ctx verifies, whereas a named ctx fails.
+// 2. ECDSA P-256 ASN.1 DER verifies, whereas mathematically valid P1363 r||s fails.
+// 3. Pure Ed25519 verifies, whereas Ed25519ph fails.
+func TestCosignatureWireEncodingAndMLDSAContext(t *testing.T) {
+	cosignerID, _ := TrustAnchorIDFromString("32473.9")
+	logID, _ := TrustAnchorIDFromString("32473.1.0.1")
+	var hash HashValue
+	for i := range hash {
+		hash[i] = byte(i + 1)
+	}
+	msg, err := cosignedMessage(VersionPlants07, cosignerID, logID, 0, 0, 3, &hash)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ML-DSA-44: ctx="" vs ctx="mtc-subtree/v1".
+	mlPriv, err := mldsa.GenerateKey(mldsa.MLDSA44())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mlSigEmpty, err := mlPriv.Sign(rand.Reader, msg, crypto.Hash(0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mlPub, err := NewCosignerPublic(VersionPlants07, cosignerID, SignatureAlgorithmMLDSA44, mlPriv.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := mlPub.Verify(logID, 0, 3, &hash, mlSigEmpty); err != nil {
+		t.Fatalf("pure ML-DSA-44 (ctx=\"\") failed: %v", err)
+	}
+	if err := mldsa.Verify(mlPriv.PublicKey(), msg, mlSigEmpty, &mldsa.Options{Context: "mtc-subtree/v1"}); err == nil {
+		t.Fatal("ML-DSA-44 signature unexpectedly verified under named context")
+	}
+
+	// 2. ECDSA P-256: ASN.1 DER vs mathematically valid IEEE P1363 r||s (64 bytes).
+	ecPriv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(msg)
+	ecDER, err := ecdsa.SignASN1(rand.Reader, ecPriv, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, s, err := ecdsa.Sign(rand.Reader, ecPriv, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ecdsa.Verify(&ecPriv.PublicKey, digest[:], r, s) {
+		t.Fatal("P1363 (r, s) failed direct math verification")
+	}
+	ecP1363 := make([]byte, 64)
+	r.FillBytes(ecP1363[:32])
+	s.FillBytes(ecP1363[32:])
+	ecPub, err := NewCosignerPublic(VersionPlants07, cosignerID, SignatureAlgorithmP256WithSHA256, &ecPriv.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ecPub.Verify(logID, 0, 3, &hash, ecDER); err != nil {
+		t.Fatalf("ECDSA ASN.1 DER signature failed: %v", err)
+	}
+	if err := ecPub.Verify(logID, 0, 3, &hash, ecP1363); err == nil {
+		t.Fatal("ECDSA P1363 r||s signature unexpectedly verified as ASN.1 DER")
+	}
+
+	// 3. Ed25519: pure Ed25519 vs Ed25519ph.
+	edPubKey, edPrivKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPure := ed25519.Sign(edPrivKey, msg)
+	msgPrehash := sha512.Sum512(msg)
+	edPH, err := edPrivKey.Sign(rand.Reader, msgPrehash[:], &ed25519.Options{Hash: crypto.SHA512})
+	if err != nil {
+		t.Fatal(err)
+	}
+	edPub, err := NewCosignerPublic(VersionPlants07, cosignerID, SignatureAlgorithmEd25519, edPubKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := edPub.Verify(logID, 0, 3, &hash, edPure); err != nil {
+		t.Fatalf("pure Ed25519 signature failed: %v", err)
+	}
+	if err := edPub.Verify(logID, 0, 3, &hash, edPH); err == nil {
+		t.Fatal("Ed25519ph signature unexpectedly verified as pure Ed25519")
 	}
 }
